@@ -72,6 +72,18 @@ class OptResult:
         best_sols = np.unique(all_best_sols)
         return best_sols, best_cost
 
+class LandscapeResults:
+    """
+    Class for keeping track of results from landscape sampling
+    """
+
+    def __init__(self):
+        
+        self.Exp_sampled = None
+        self.landscape_angles = {}
+        self.Var_sampled = None
+        self.MaxCost_sampled = None
+        self.MinCost_sampled = None
 
 class QAOA:
     """Main class"""
@@ -138,21 +150,16 @@ class QAOA:
         self.gamma_params = None
         self.beta_params = None
 
-        self.Exp_sampled_p1 = None
-        self.landscape_p1_angles = {}
-        self.Var_sampled_p1 = None
-        self.MaxCost_sampled_p1 = None
-        self.MinCost_sampled_p1 = None
+        self.landscape_results = {}
+        self.landscape_results[1] = LandscapeResults()
 
         self.optimization_results = {}
 
-    def exp_landscape(self):
-        ### at depth p = 1
-        return self.Exp_sampled_p1
+    def exp_landscape(self, depth=1):
+        return self.landscape_results[depth].Exp_sampled
 
-    def var_landscape(self):
-        ### at depth p = 1
-        return self.Var_sampled_p1
+    def var_landscape(self, depth=1):
+        return self.landscape_results[depth].Var_sampled
 
     def get_Exp(self, depth=None):
         if not depth:
@@ -237,7 +244,7 @@ class QAOA:
         self,
         angles={"gamma": [0, 2 * np.pi, 20], "beta": [0, 2 * np.pi, 20]},
     ):
-        self.landscape_p1_angles = angles
+        self.landscape_results[1].landscape_angles = angles
         logger = LOG.bind(func=self.sample_cost_landscape.__name__)
         logger.info("Calculating energy landscape for depth p=1...")
 
@@ -292,6 +299,7 @@ class QAOA:
         counts_list = jres.get_counts()
 
         if isinstance(counts_list, list):
+            # Only sample landscape for p = 1
             expectations = []
             variances = []
             maxcosts = []
@@ -306,17 +314,17 @@ class QAOA:
                 variances.append(self.stat.get_Variance())
                 maxcosts.append(self.stat.get_max())
                 mincosts.append(self.stat.get_min())
-            angles = self.landscape_p1_angles
-            self.Exp_sampled_p1 = -np.array(expectations).reshape(
+            angles = self.landscape_results[1].landscape_angles
+            self.landscape_results[1].Exp_sampled = -np.array(expectations).reshape(
                 angles["beta"][2], angles["gamma"][2]
             )
-            self.Var_sampled_p1 = np.array(variances).reshape(
+            self.landscape_results[1].Var_sampled = np.array(variances).reshape(
                 angles["beta"][2], angles["gamma"][2]
             )
-            self.MaxCost_sampled_p1 = -np.array(maxcosts).reshape(
+            self.landscape_results[1].MaxCost_sampled = -np.array(maxcosts).reshape(
                 angles["beta"][2], angles["gamma"][2]
             )
-            self.MinCost_sampled_p1 = -np.array(mincosts).reshape(
+            self.landscape_results[1].MinCost_sampled = -np.array(mincosts).reshape(
                 angles["beta"][2], angles["gamma"][2]
             )
         else:
@@ -329,10 +337,10 @@ class QAOA:
         ## run local optimization by iteratively increasing the depth until depth p is reached
         while self.current_depth < depth:
             if self.current_depth == 0:
-                if self.Exp_sampled_p1 is None:
+                if self.landscape_results[1].Exp_sampled is None:
                     self.sample_cost_landscape()
                 ind_Emin = np.unravel_index(
-                    np.argmin(self.Exp_sampled_p1, axis=None), self.Exp_sampled_p1.shape
+                    np.argmin(self.landscape_results[1].Exp_sampled, axis=None), self.landscape_results[1].Exp_sampled.shape
                 )
                 angles0 = np.array(
                     (self.gamma_grid[ind_Emin[1]], self.beta_grid[ind_Emin[0]])

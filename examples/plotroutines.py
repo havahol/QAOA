@@ -32,26 +32,26 @@ def __plot_landscape(A, extent, fig):
     _ = pl.colorbar(im, cax=cax)
 
 
-def plot_E(qaoa_instance, fig=None):
-    angles = qaoa_instance.landscape_p1_angles
+def plot_E(qaoa_instance, fig=None, depth=1):
+    angles = qaoa_instance.landscape_results[depth].landscape_angles
     extent = [
         angles["gamma"][0],
         angles["gamma"][1],
         angles["beta"][0],
         angles["beta"][1],
     ]
-    return __plot_landscape(qaoa_instance.exp_landscape(), extent, fig=fig)
+    return __plot_landscape(qaoa_instance.exp_landscape(depth), extent, fig=fig)
 
 
-def plot_Var(qaoa_instance, fig=None):
-    angles = qaoa_instance.landscape_p1_angles
+def plot_Var(qaoa_instance, fig=None, depth=1):
+    angles = qaoa_instance.landscape_results[depth].landscape_angles
     extent = [
         angles["gamma"][0],
         angles["gamma"][1],
         angles["beta"][0],
         angles["beta"][1],
     ]
-    return __plot_landscape(qaoa_instance.var_landscape(), extent, fig=fig)
+    return __plot_landscape(qaoa_instance.var_landscape(depth), extent, fig=fig)
 
 
 def plot_ApproximationRatio(
