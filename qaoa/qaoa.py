@@ -97,6 +97,8 @@ class QAOA:
         noisemodel=None,
         optimizer=[COBYLA, {}],  # optimizer, options
         precision=None,
+        layerstrategy='interp',
+        landscape_angles={"gamma": [0, 2 * np.pi, 20], "beta": [0, 2 * np.pi, 20]},
         shots=1024,
         cvar=1,
     ) -> None:
@@ -114,8 +116,10 @@ class QAOA:
 
         :backend: backend
         :noisemodel: noisemodel
-        :optmizer: optimizer as a list containing [optimizer object, options dict]
+        :optimizer: optimizer as a list containing [optimizer object, options dict]
         :precision: precision to reach for expectation value based on error=variance/sqrt(shots)
+        :layerstrategy: strategy for making initial guess for parameters at new layer ['interp', 'landscape']
+        :landscape_angles: ranges and densities for sampling cost landscape 
         :shots: if precision=None, the number of samples taken
                       if precision!=None, the minimum number of samples taken
         :cvar: used for CVar
@@ -124,6 +128,8 @@ class QAOA:
         assert issubclass(type(problem), Problem)
         assert issubclass(type(mixer), Mixer)
         assert issubclass(type(initialstate), InitialState)
+
+        assert layerstrategy in ['interp', 'landscape']
 
         self.problem = problem
         self.mixer = mixer
@@ -139,6 +145,8 @@ class QAOA:
         self.noisemodel = noisemodel
         self.shots = shots
         self.precision = precision
+        self.layerstrategy = layerstrategy
+        self.landscape_angles = landscape_angles
         self.stat = Statistic(cvar=cvar)
         self.cvar = cvar
 
@@ -242,13 +250,23 @@ class QAOA:
 
     def sample_cost_landscape(
         self,
-        angles={"gamma": [0, 2 * np.pi, 20], "beta": [0, 2 * np.pi, 20]},
+        angles=None,
+        fixed_gammas = [],
+        fixed_betas = [],
     ):
-        self.landscape_results[1].landscape_angles = angles
-        logger = LOG.bind(func=self.sample_cost_landscape.__name__)
-        logger.info("Calculating energy landscape for depth p=1...")
+        assert len(fixed_betas) == len(fixed_gammas)
+        if angles is None:
+            angles = self.landscape_angles
 
-        depth = 1
+        depth = len(fixed_betas) + 1
+
+        self.landscape_results[depth] = LandscapeResults() # Reset the landscape results object
+        self.landscape_results[depth].landscape_angles = angles
+        logger = LOG.bind(func=self.sample_cost_landscape.__name__)
+        logger.info("Calculating energy landscape for depth p="+str(depth)+"...")
+        if len(fixed_betas) > 0:
+            logger.info("Fixed gammas: "+str(fixed_gammas))
+            logger.info("Fixed betas: "+str(fixed_betas))
 
         tmp = angles["gamma"]
         self.gamma_grid = np.linspace(tmp[0], tmp[1], tmp[2])
@@ -256,7 +274,6 @@ class QAOA:
         self.beta_grid = np.linspace(tmp[0], tmp[1], tmp[2])
 
         if self.backend.configuration().local:
-            print(depth, self.current_depth)
             self.createParameterizedCircuit(depth)
             gamma = [None] * angles["beta"][2] * angles["gamma"][2]
             beta = [None] * angles["beta"][2] * angles["gamma"][2]
@@ -268,7 +285,14 @@ class QAOA:
                     beta[counter] = self.beta_grid[b]
                     counter += 1
 
-            parameters = {self.gamma_params[0]: gamma, self.beta_params[0]: beta}
+            parameters = {}
+            # Fill the fixed parameters
+            for p in range(depth - 1):
+                parameters[self.gamma_params[p]] = np.ones_like(gamma)*fixed_gammas[p]
+                parameters[self.beta_params[p]] = np.ones_like(beta)*fixed_betas[p]
+
+            parameters[self.gamma_params[depth-1]] = gamma
+            parameters[self.beta_params[depth-1]] = beta
 
             logger.info("Executing sample_cost_landscape")
             logger.info(f"parameters: {len(parameters)}")
@@ -280,7 +304,7 @@ class QAOA:
                 optimization_level=0,
             )
             logger.info("Done execute")
-            self.measurementStatistics(job)
+            self.measurementStatistics(job, depth)
             logger.info("Done measurement")
 
         else:
@@ -288,7 +312,8 @@ class QAOA:
 
         logger.info("Calculating Energy landscape done")
 
-    def measurementStatistics(self, job):
+   
+    def measurementStatistics(self, job, depth):
         """
         implements a function for expectation value and variance
 
@@ -299,7 +324,7 @@ class QAOA:
         counts_list = jres.get_counts()
 
         if isinstance(counts_list, list):
-            # Only sample landscape for p = 1
+            # The job was to sample a landscape
             expectations = []
             variances = []
             maxcosts = []
@@ -314,17 +339,17 @@ class QAOA:
                 variances.append(self.stat.get_Variance())
                 maxcosts.append(self.stat.get_max())
                 mincosts.append(self.stat.get_min())
-            angles = self.landscape_results[1].landscape_angles
-            self.landscape_results[1].Exp_sampled = -np.array(expectations).reshape(
+            angles = self.landscape_results[depth].landscape_angles
+            self.landscape_results[depth].Exp_sampled = -np.array(expectations).reshape(
                 angles["beta"][2], angles["gamma"][2]
             )
-            self.landscape_results[1].Var_sampled = np.array(variances).reshape(
+            self.landscape_results[depth].Var_sampled = np.array(variances).reshape(
                 angles["beta"][2], angles["gamma"][2]
             )
-            self.landscape_results[1].MaxCost_sampled = -np.array(maxcosts).reshape(
+            self.landscape_results[depth].MaxCost_sampled = -np.array(maxcosts).reshape(
                 angles["beta"][2], angles["gamma"][2]
             )
-            self.landscape_results[1].MinCost_sampled = -np.array(mincosts).reshape(
+            self.landscape_results[depth].MinCost_sampled = -np.array(mincosts).reshape(
                 angles["beta"][2], angles["gamma"][2]
             )
         else:
@@ -345,7 +370,7 @@ class QAOA:
                 angles0 = np.array(
                     (self.gamma_grid[ind_Emin[1]], self.beta_grid[ind_Emin[0]])
                 )
-            else:
+            elif self.layerstrategy == 'interp':
                 gamma = self.get_gamma(self.current_depth) 
                 beta = self.get_beta(self.current_depth)
 
@@ -354,6 +379,22 @@ class QAOA:
                 angles0 = np.zeros(2 * (self.current_depth + 1))
                 angles0[::2] = gamma_interp
                 angles0[1::2] = beta_interp
+
+            elif self.layerstrategy == 'landscape':
+                fixed_gammas = self.get_gamma(self.current_depth)
+                fixed_betas  = self.get_beta(self.current_depth)
+                self.sample_cost_landscape(fixed_gammas=fixed_gammas, fixed_betas=fixed_betas)
+                
+                p = self.current_depth + 1
+                print("Checking landscape_results with key " + str(p))
+                ind_Emin = np.unravel_index(
+                    np.argmin(self.landscape_results[p].Exp_sampled, axis=None), self.landscape_results[p].Exp_sampled.shape
+                )
+                fixed_angles0 = self.get_angles(self.current_depth)
+                new_angles0 = np.array(
+                    (self.gamma_grid[ind_Emin[1]], self.beta_grid[ind_Emin[0]])
+                )
+                angles0 = np.concatenate((fixed_angles0, new_angles0))
 
             self.optimization_results[self.current_depth + 1] = OptResult(
                 self.current_depth + 1
@@ -419,7 +460,7 @@ class QAOA:
             else:
                 raise NotImplementedError
             shots_taken += shots
-            self.measurementStatistics(job)
+            self.measurementStatistics(job, self.parametrized_circuit_depth)
             if self.precision is None:
                 break
             else:
